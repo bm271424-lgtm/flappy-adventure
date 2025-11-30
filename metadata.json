@@ -1,0 +1,5 @@
+{
+  "name": "Flappy Adventure",
+  "description": "A feature-rich arcade flying game with unlockable characters, multiple maps, and AI-powered lore generation.",
+  "requestFramePermissions": []
+}
