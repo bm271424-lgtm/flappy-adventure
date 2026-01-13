@@ -1,8 +1,9 @@
 
 import React, { useEffect, useRef, useCallback, useState } from 'react';
-import { Bird, GameMap, GameStatus, BlockTheme, Level } from '../types';
-import { DEFAULT_CONFIG } from '../constants';
+import { Bird, GameMap, GameStatus, Level, AbilityType } from '../types';
+import { DEFAULT_CONFIG, BIRDS } from '../constants';
 import { audio } from '../services/audioService';
+import { Zap, Pause, Heart } from 'lucide-react';
 
 interface GameCanvasProps {
   bird: Bird;
@@ -13,51 +14,34 @@ interface GameCanvasProps {
   onScoreUpdate: (score: number) => void;
   onCoinUpdate: (coins: number) => void;
   onPause: () => void;
+  squadIds?: string[];
+  onBirdSwitch?: (nextId: string) => void;
 }
 
 interface Particle {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  life: number;
-  color: string;
-  size: number;
+  x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: string; size: number;
+  type: 'sparkle' | 'smoke' | 'fire' | 'snow' | 'heal' | 'dark' | 'poison' | 'magic';
 }
 
-interface Projectile {
-    x: number;
-    y: number;
-    vx: number;
-    vy: number;
-    size: number;
-}
-
-interface Cloud {
-    x: number;
-    y: number;
-    w: number;
-    h: number;
-    speed: number;
-}
+interface Projectile { x: number; y: number; vx: number; vy: number; size: number; }
+interface Cloud { x: number; y: number; w: number; h: number; speed: number; rotation: number; rotSpeed: number; }
 
 export const GameCanvas: React.FC<GameCanvasProps> = ({
-  bird,
-  map,
-  level,
-  status,
-  onGameOver,
-  onScoreUpdate,
-  onCoinUpdate,
-  onPause
+  bird, map, level, status, onGameOver, onScoreUpdate, onCoinUpdate, onPause, squadIds = [], onBirdSwitch
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const requestRef = useRef<number>(0);
   const [showBossWarning, setShowBossWarning] = useState(false);
   
+  const [localSquadHP, setLocalSquadHP] = useState<Record<string, number>>({});
+
+  const isBossMode = level.type === 'boss' || level.type === 'final_boss';
+  const effectiveSquadIds = squadIds.length > 0 ? squadIds : [bird.id];
+
   const gameStateRef = useRef({
     birdY: 300,
     birdVelocity: 0,
+    birdRotation: 0,
     pipes: [] as { x: number; topHeight: number; passed: boolean }[],
     coins: [] as { x: number; y: number; collected: boolean; rotation: number; type: 'coin' | 'diamond' }[],
     projectiles: [] as Projectile[],
@@ -73,579 +57,425 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     bossY: 300,
     bossDir: 1,
     lightningAlpha: 0,
-    shakeX: 0,
-    shakeY: 0,
+    shakeX: 0, shakeY: 0,
+    abilityCooldown: 0,
+    activeEffect: null as {type: AbilityType, duration: number} | null,
+    isGameOver: false,
+    squadHP: {} as Record<string, number>,
+    invincibilityFrames: 0,
+    damageFlash: 0,
+    lastSwitchTime: 0
   });
 
-  // Reset Game Logic
+  const triggerGameOver = useCallback((win: boolean, reason: string) => {
+    if (gameStateRef.current.isGameOver) return;
+    gameStateRef.current.isGameOver = true;
+    onGameOver(gameStateRef.current.score, gameStateRef.current.sessionCoins, gameStateRef.current.sessionDiamonds, win, reason);
+  }, [onGameOver]);
+
+  const takeDamage = useCallback((amount: number) => {
+      const state = gameStateRef.current;
+      if (state.invincibilityFrames > 0 || state.activeEffect?.type === 'shield' || state.isGameOver) return;
+
+      const currentHP = state.squadHP[bird.id] || 0;
+      const newHP = Math.max(0, currentHP - amount);
+      state.squadHP[bird.id] = newHP;
+      state.damageFlash = 15;
+      state.shakeX = 20;
+      audio.playHit();
+      
+      setLocalSquadHP({...state.squadHP});
+
+      if (newHP <= 0) {
+          const index = effectiveSquadIds.indexOf(bird.id);
+          let nextId = null;
+          for(let i = 1; i < effectiveSquadIds.length; i++) {
+              const nextIdx = (index + i) % effectiveSquadIds.length;
+              const potentialId = effectiveSquadIds[nextIdx];
+              if((state.squadHP[potentialId] || 0) > 0) { nextId = potentialId; break; }
+          }
+
+          if (nextId && onBirdSwitch) {
+              onBirdSwitch(nextId);
+              state.invincibilityFrames = 90;
+          } else {
+              triggerGameOver(false, isBossMode ? "Chassis Failed" : "Core Breached");
+          }
+      } else {
+          state.invincibilityFrames = 45;
+      }
+  }, [bird.id, effectiveSquadIds, onBirdSwitch, isBossMode, triggerGameOver]);
+
+  const jump = useCallback(() => {
+    if (status !== GameStatus.PLAYING || gameStateRef.current.isGameOver) return;
+    const gMult = level.rules.gravityMultiplier || 1;
+    gameStateRef.current.birdVelocity = DEFAULT_CONFIG.jumpStrength * gMult;
+    audio.playJump();
+    
+    // Industrial exhaust jump particles
+    for(let i=0; i<10; i++) {
+        const isSteam = Math.random() > 0.5;
+        gameStateRef.current.particles.push({
+            x: 100, y: gameStateRef.current.birdY,
+            vx: -3 - Math.random() * 3, vy: (Math.random() - 0.5) * 6,
+            life: isSteam ? 40 : 20, 
+            maxLife: isSteam ? 40 : 20, 
+            color: isSteam ? 'rgba(255, 255, 255, 0.6)' : '#d97706', 
+            size: isSteam ? 7 : 2, 
+            type: isSteam ? 'smoke' : 'sparkle'
+        });
+    }
+  }, [status, level]);
+
   const resetGame = useCallback(() => {
     const initialClouds: Cloud[] = [];
     for(let i=0; i<6; i++) {
         initialClouds.push({
-            x: Math.random() * window.innerWidth,
-            y: 50 + Math.random() * (window.innerHeight * 0.3),
-            w: 60 + Math.random() * 80, 
-            h: 30 + Math.random() * 20,
-            speed: 0.1 + Math.random() * 0.2
+            x: Math.random() * window.innerWidth, y: 50 + Math.random() * (window.innerHeight * 0.3),
+            w: 40 + Math.random() * 60, h: 40 + Math.random() * 60, speed: 0.1 + Math.random() * 0.3,
+            rotation: Math.random() * Math.PI * 2,
+            rotSpeed: (Math.random() - 0.5) * 0.05
         });
     }
 
+    const initialSquadHP: Record<string, number> = {};
+    effectiveSquadIds.forEach(id => {
+        const bDef = BIRDS.find(x => x.id === id);
+        if (bDef) initialSquadHP[id] = bDef.maxHP;
+    });
+
+    if (Object.keys(initialSquadHP).length === 0) initialSquadHP[bird.id] = bird.maxHP;
+
     gameStateRef.current = {
-      birdY: window.innerHeight / 2,
-      birdVelocity: 0,
-      pipes: [],
-      coins: [],
-      projectiles: [],
-      particles: [],
-      clouds: initialClouds,
-      groundOffset: 0,
-      score: 0,
-      sessionCoins: 0,
-      sessionDiamonds: 0,
-      frames: 0,
-      timeElapsed: 0,
-      bossHealth: level.rules.boss?.maxHealth || 100,
-      bossY: window.innerHeight / 2,
-      bossDir: 1,
-      lightningAlpha: 0,
-      shakeX: 0,
-      shakeY: 0,
+      birdY: window.innerHeight / 2, birdVelocity: 0, birdRotation: 0, pipes: [], coins: [], projectiles: [], particles: [],
+      clouds: initialClouds, groundOffset: 0, score: 0, sessionCoins: 0, sessionDiamonds: 0, frames: 0, timeElapsed: 0,
+      bossHealth: level.rules.boss?.maxHealth || 100, bossY: window.innerHeight / 2, bossDir: 1, lightningAlpha: 0,
+      shakeX: 0, shakeY: 0, abilityCooldown: 0, activeEffect: null, isGameOver: false,
+      squadHP: initialSquadHP, invincibilityFrames: 0, damageFlash: 0, lastSwitchTime: 0
     };
-    onScoreUpdate(0);
-    onCoinUpdate(0);
     
-    if (level.type === 'boss' || level.type === 'final_boss') {
+    setLocalSquadHP(initialSquadHP);
+    onScoreUpdate(0); onCoinUpdate(0);
+    
+    if (isBossMode) {
         setShowBossWarning(true);
         audio.playBossRoar();
         setTimeout(() => setShowBossWarning(false), 3000);
-    } else {
-        setShowBossWarning(false);
     }
-  }, [level, onScoreUpdate, onCoinUpdate]);
+  }, [level, onScoreUpdate, onCoinUpdate, isBossMode, effectiveSquadIds, bird]);
 
   useEffect(() => {
-    if (status === GameStatus.PLAYING && gameStateRef.current.frames === 0) {
-      resetGame();
-    }
+    if (status === GameStatus.PLAYING && gameStateRef.current.frames === 0) resetGame();
   }, [status, resetGame]);
-
-  // Input Handling
-  const jump = useCallback(() => {
-    if (status !== GameStatus.PLAYING) return;
-    const gMult = level.rules.gravityMultiplier || 1;
-    gameStateRef.current.birdVelocity = DEFAULT_CONFIG.jumpStrength * gMult;
-    audio.playJump();
-  }, [status, level]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Space' || e.code === 'ArrowUp') jump();
       if (e.code === 'Escape') onPause();
     };
-    const handleTouch = (e: TouchEvent) => {
-        if ((e.target as HTMLElement).tagName !== 'BUTTON') jump();
-    };
-    const handleMouseDown = (e: MouseEvent) => {
-        if ((e.target as HTMLElement).tagName !== 'BUTTON') jump();
-    };
-
     window.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('touchstart', handleTouch);
-    window.addEventListener('mousedown', handleMouseDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('touchstart', handleTouch);
-      window.removeEventListener('mousedown', handleMouseDown);
-    };
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, [jump, onPause]);
 
-  // --- RENDERING HELPERS ---
-
-  const drawBlock = (ctx: CanvasRenderingContext2D, x: number, y: number, size: number, theme: BlockTheme) => {
-    ctx.fillStyle = theme.main;
-    ctx.fillRect(x, y, size, size);
-    
-    ctx.fillStyle = theme.detail;
-    const p = size / 4;
-    ctx.fillRect(x + p, y + p, p, p);
-    ctx.fillRect(x + p*3, y + p*2, p, p);
-    
-    if (theme.top !== theme.main) {
-        ctx.fillStyle = theme.top;
-        ctx.fillRect(x, y, size, size/4);
-    }
-    
-    ctx.strokeStyle = theme.outline;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x, y, size, size);
-  };
-
-  const drawSky = (ctx: CanvasRenderingContext2D, width: number, height: number) => {
-      const isNight = level.type === 'dark' || map.name.includes('Dark') || map.name.includes('Space') || map.name.includes('Void');
-      
-      const celestialSize = 70;
-      const celestialX = width - 150;
-      const celestialY = 80;
-      const centerX = celestialX + celestialSize / 2;
-      const centerY = celestialY + celestialSize / 2;
-
-      if (isNight) {
-        ctx.fillStyle = '#Fefefe';
-        ctx.beginPath();
-        ctx.arc(centerX, centerY, celestialSize / 2, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = '#e0e0e0';
-        ctx.beginPath();
-        ctx.arc(centerX - 10, centerY - 5, 8, 0, Math.PI * 2);
-        ctx.arc(centerX + 15, centerY + 10, 6, 0, Math.PI * 2);
-        ctx.arc(centerX + 5, centerY - 15, 5, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        ctx.fillStyle = '#FFFF00';
-        ctx.beginPath();
-        ctx.arc(centerX, centerY, celestialSize / 2, 0, Math.PI * 2);
-        ctx.fill();
-        
-        ctx.fillStyle = 'rgba(255, 255, 0, 0.2)';
-        ctx.beginPath();
-        ctx.arc(centerX, centerY, (celestialSize / 2) + 15, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      ctx.fillStyle = isNight ? 'rgba(255, 255, 255, 0.15)' : 'rgba(255, 255, 255, 0.8)';
-      gameStateRef.current.clouds.forEach(c => {
-          const r = c.h / 1.5; 
-          ctx.beginPath();
-          ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
-          ctx.arc(c.x + c.w * 0.3, c.y - r * 0.5, r * 1.3, 0, Math.PI * 2);
-          ctx.arc(c.x + c.w * 0.7, c.y - r * 0.2, r * 1.1, 0, Math.PI * 2);
-          ctx.arc(c.x + c.w, c.y, r * 0.9, 0, Math.PI * 2);
-          ctx.fill();
-      });
-  };
-
-  const drawAdvancedVoxelBird = (ctx: CanvasRenderingContext2D, x: number, y: number, velocity: number, birdDef: Bird, frame: number) => {
-      ctx.save();
-      ctx.translate(x, y);
-
-      const rot = Math.min(Math.PI / 4, Math.max(-Math.PI / 4, (velocity * 0.1)));
-      if (level.rules.gravityMultiplier === -1) ctx.scale(1, -1);
-      ctx.rotate(rot);
-
-      const s = 4;
-
-      // Body
-      ctx.fillStyle = birdDef.color;
-      ctx.fillRect(-5*s, -4*s, 10*s, 8*s);
-      
-      // Face
-      ctx.fillStyle = birdDef.textureColor || birdDef.color;
-      ctx.fillRect(0, -4*s, 5*s, 8*s);
-
-      // Eyes
-      ctx.fillStyle = 'white';
-      ctx.fillRect(1*s, -2*s, 3*s, 3*s); 
-      
-      ctx.fillStyle = birdDef.eyeColor || 'black';
-      ctx.fillRect(3*s, -1*s, 1*s, 1*s);
-
-      // Beak
-      ctx.fillStyle = '#f59e0b';
-      ctx.fillRect(4*s, 0, 4*s, 3*s);
-      ctx.fillStyle = '#d97706';
-      ctx.fillRect(4*s, 2*s, 4*s, 1*s);
-
-      // Wings
-      const flap = Math.sin(frame * 0.8);
-      const wingOffset = flap * 3 * s;
-      
-      ctx.fillStyle = birdDef.textureColor || birdDef.color;
-      ctx.fillRect(-3*s, 0 + wingOffset, 6*s, 4*s);
-      ctx.strokeStyle = 'rgba(0,0,0,0.1)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(-3*s, 0 + wingOffset, 6*s, 4*s);
-
-      // Feet
-      ctx.fillStyle = '#d97706';
-      ctx.fillRect(-1*s, 4*s, 2*s, 2*s);
-
-      // Tail
-      const tailBob = Math.cos(frame * 0.5) * s;
-      ctx.fillStyle = birdDef.textureColor || birdDef.color;
-      ctx.fillRect(-7*s, -1*s + tailBob, 2*s, 4*s);
-
-      if (birdDef.isLegendary) {
-          ctx.strokeStyle = birdDef.color;
-          ctx.lineWidth = 2;
-          ctx.shadowColor = birdDef.color;
-          ctx.shadowBlur = 15;
-          ctx.strokeRect(-6*s, -5*s, 12*s, 10*s);
-      }
-
-      ctx.restore();
-  };
-
-  const drawPixelCoin = (ctx: CanvasRenderingContext2D, x: number, y: number, theme: GameMap['coinTheme'], rotation: number, type: 'coin' | 'diamond') => {
-      ctx.save();
-      ctx.translate(x, y);
-      
-      const widthScale = Math.abs(Math.cos(rotation));
-      ctx.scale(widthScale, 1);
-
-      const s = 15; 
-
-      if (type === 'diamond') {
-          const cOutline = '#0e7490';
-          const cMain = '#06b6d4';
-          const cHighlight = '#67e8f9';
-          
-          ctx.fillStyle = cOutline;
-          ctx.beginPath();
-          ctx.moveTo(0, -s);
-          ctx.lineTo(s, 0);
-          ctx.lineTo(0, s);
-          ctx.lineTo(-s, 0);
-          ctx.fill();
-
-          ctx.fillStyle = cMain;
-          const m = 3;
-          ctx.beginPath();
-          ctx.moveTo(0, -s+m);
-          ctx.lineTo(s-m, 0);
-          ctx.lineTo(0, s-m);
-          ctx.lineTo(-s+m, 0);
-          ctx.fill();
-
-          ctx.fillStyle = cHighlight;
-          ctx.fillRect(-s/4, -s/4, s/2, s/2);
-
-      } else {
-          const cOutline = '#B45309'; 
-          const cMain = '#F59E0B';    
-          const cHighlight = '#FCD34D'; 
-
-          ctx.fillStyle = cOutline;
-          ctx.beginPath();
-          ctx.fillRect(-s/2, -s, s, s*2); 
-          ctx.fillRect(-s, -s/2, s*2, s); 
-          ctx.fillRect(-s*0.8, -s*0.8, s*1.6, s*1.6); 
-          
-          ctx.fillStyle = cMain;
-          const m = 3; 
-          ctx.fillRect(-(s-m)/2, -(s-m), (s-m), (s-m)*2);
-          ctx.fillRect(-(s-m), -(s-m)/2, (s-m)*2, (s-m));
-          ctx.fillRect(-(s-m)*0.8, -(s-m)*0.8, (s-m)*1.6, (s-m)*1.6);
-
-          ctx.fillStyle = cHighlight;
-          ctx.fillRect(-s/4, -s/4, s/2, s/2);
-          
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fillRect(-s/2, -s/2, s/4, s/4);
-      }
-
-      ctx.restore();
-  };
-
-  const drawBoss = (ctx: CanvasRenderingContext2D, x: number, y: number, color: string) => {
-      const size = level.type === 'final_boss' ? 120 : 80;
-      ctx.save();
-      ctx.translate(x, y);
-      const floatY = Math.sin(gameStateRef.current.frames * 0.1) * 10;
-      ctx.translate(0, floatY);
-
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 30;
-
+  const drawPixelRect = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string, p: number = 3) => {
       ctx.fillStyle = color;
-      ctx.fillRect(-size/2, -size/2, size, size);
-      
-      ctx.fillStyle = 'black';
-      ctx.fillRect(-size/4, -size/4, size/2, size/8); 
-      ctx.fillStyle = 'red';
-      ctx.fillRect(-size/5, -size/5, size/10, size/10); 
-      ctx.fillRect(size/10, -size/5, size/10, size/10); 
+      ctx.fillRect(x, y, w * p, h * p);
+  };
 
-      ctx.fillStyle = 'black';
-      ctx.fillRect(-size/4, size/4, size/2, size/4); 
+  const drawBlockyBird = (ctx: CanvasRenderingContext2D, bird: Bird, velocity: number) => {
+      const p = 3.5; 
+      ctx.save();
+
+      const bronze = '#92400e';
+      const darkBronze = '#451a03';
+      const polishedGold = '#facc15';
+      const sapphire = '#3b82f6';
+      const slate = '#475569';
+      const white = '#ffffff';
+
+      // 1. STEAM EXHAUST
+      if (status === GameStatus.PLAYING) {
+          const steamOsc = Math.sin(Date.now() / 50) * 3;
+          ctx.globalAlpha = 0.4;
+          drawPixelRect(ctx, -9*p, (1 + steamOsc)*p, 4, 4, white, p);
+          drawPixelRect(ctx, -7*p, (0 - steamOsc)*p, 3, 3, white, p);
+          ctx.globalAlpha = 1.0;
+      }
+
+      // 2. CHASSIS
+      drawPixelRect(ctx, -5*p, -4*p, 11, 10, bronze, p);
+      drawPixelRect(ctx, -5*p, -4*p, 11, 2, polishedGold, p);
       
-      ctx.strokeStyle = 'white';
-      ctx.lineWidth = 4;
-      ctx.strokeRect(-size/2, -size/2, size, size);
+      // Steam Gauge
+      drawPixelRect(ctx, -1*p, 0*p, 3, 3, white, p);
+      drawPixelRect(ctx, 0*p, 1*p, 1, 1, '#ef4444', p);
+
+      // 3. SAPPHIRE MONOCLE
+      drawPixelRect(ctx, 1*p, -6*p, 8, 5, darkBronze, p);
+      drawPixelRect(ctx, 3*p, -5*p, 5, 3, sapphire, p);
+      const pulse = 0.7 + Math.sin(Date.now() / 200) * 0.3;
+      ctx.globalAlpha = pulse;
+      drawPixelRect(ctx, 4*p, -4.5*p, 2, 2, white, p);
+      ctx.globalAlpha = 1.0;
+
+      // 4. GEAR WINGS
+      const flapRate = status === GameStatus.PLAYING ? 60 : 120;
+      const flapAngle = Math.sin(Date.now() / flapRate) * 6;
+      const wingY = (velocity > 0 ? 3 : -3) + flapAngle;
+      drawPixelRect(ctx, -3*p, (wingY - 2)*p, 4, 4, polishedGold, p);
+      ctx.globalAlpha = 0.85;
+      drawPixelRect(ctx, -8*p, (wingY - 4)*p, 6, 2, '#94a3b8', p);
+      drawPixelRect(ctx, -9*p, (wingY - 1)*p, 7, 2, '#64748b', p);
+      ctx.globalAlpha = 1.0;
+
+      // 5. IRON BEAK
+      drawPixelRect(ctx, 6*p, 1*p, 4, 4, slate, p);
+      drawPixelRect(ctx, 7*p, 1.5*p, 2, 1, white, p);
+
+      // 6. OUTLINE
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(-5*p, -4*p, 11*p, 10*p);
+
       ctx.restore();
   };
 
-  // --- GAME LOOP ---
+  const drawSteampunkPipe = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, isTop: boolean) => {
+      const p = 4;
+      ctx.fillStyle = '#78350f'; // Copper/Bronze Base
+      ctx.fillRect(x, y, w, h);
+      
+      // Shading & Rivets
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.fillRect(x + w - 14, y, 14, h);
+      
+      // Vertical Plates
+      ctx.fillStyle = 'rgba(0,0,0,0.1)';
+      for(let ry = 20; ry < h - 20; ry += 60) {
+          drawPixelRect(ctx, (x + 10)/p, (y + ry)/p, w/p - 5, 2, 'rgba(0,0,0,0.2)', p);
+          drawPixelRect(ctx, (x + 10)/p, (y + ry + 4)/p, 1, 1, '#92400e', p); // Small rivet glint
+          drawPixelRect(ctx, (x + w - 20)/p, (y + ry + 4)/p, 1, 1, '#92400e', p);
+      }
+
+      // Large Mouth (Coupling)
+      const mouthH = 48;
+      const mouthW = w + 20;
+      const mouthX = x - 10;
+      const mouthY = isTop ? (y + h - mouthH) : y;
+      
+      ctx.fillStyle = '#92400e';
+      ctx.fillRect(mouthX, mouthY, mouthW, mouthH);
+      
+      // Gauge on the coupling
+      const gaugeSize = 24;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(mouthX + mouthW/2 - gaugeSize/2, mouthY + mouthH/2 - gaugeSize/2, gaugeSize, gaugeSize);
+      ctx.fillStyle = '#000';
+      ctx.fillRect(mouthX + mouthW/2 - 1, mouthY + mouthH/2, 2, gaugeSize/2 - 4); // Gauge hand
+      
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(mouthX, mouthY, mouthW, mouthH);
+      
+      // Steam Leak from coupling
+      if (status === GameStatus.PLAYING && Math.random() < 0.02) {
+          gameStateRef.current.particles.push({
+              x: mouthX + mouthW/2, y: isTop ? mouthY + mouthH : mouthY,
+              vx: (Math.random()-0.5)*4, vy: isTop ? 4 : -4,
+              life: 30, maxLife: 30, color: 'rgba(255,255,255,0.4)', size: 8, type: 'smoke'
+          });
+      }
+  };
+
+  const drawGear = (ctx: CanvasRenderingContext2D, x: number, y: number, radius: number, rotation: number, color: string) => {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(rotation);
+      ctx.fillStyle = color;
+      
+      // Center disc
+      ctx.beginPath();
+      ctx.arc(0, 0, radius * 0.7, 0, Math.PI * 2);
+      ctx.fill();
+      
+      // Teeth
+      const teeth = 8;
+      for (let i = 0; i < teeth; i++) {
+          ctx.rotate((Math.PI * 2) / teeth);
+          ctx.fillRect(-radius * 0.2, -radius, radius * 0.4, radius * 0.4);
+      }
+      
+      // Hole
+      ctx.fillStyle = 'rgba(0,0,0,0.2)';
+      ctx.beginPath();
+      ctx.arc(0, 0, radius * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      
+      ctx.restore();
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    
     ctx.imageSmoothingEnabled = false;
 
     const render = () => {
-      canvas.width = window.innerWidth;
-      canvas.height = window.innerHeight;
+      if (gameStateRef.current.isGameOver) return;
+      canvas.width = window.innerWidth; canvas.height = window.innerHeight;
       const { width, height } = canvas;
       const state = gameStateRef.current;
-      const blockSize = 40;
       const groundY = height - 80;
-      const isBossMode = level.type === 'boss' || level.type === 'final_boss';
-      
-      // Calculate effective gap size
       const effectiveGapSize = Math.floor(map.gapSize * (level.rules.gapSizeMultiplier || 1));
 
       if (status === GameStatus.PLAYING) {
         state.frames++;
-        if (state.frames % 60 === 0) state.timeElapsed++;
+        if (state.invincibilityFrames > 0) state.invincibilityFrames--;
+        if (state.damageFlash > 0) state.damageFlash--;
 
-        // GRAVITY & MOVEMENT
         const gravity = DEFAULT_CONFIG.gravity * bird.gravityScale * (level.rules.gravityMultiplier || 1);
-        state.birdVelocity += gravity;
+        state.birdVelocity += gravity; 
         state.birdY += state.birdVelocity;
+        state.birdRotation = Math.min(Math.PI/4, Math.max(-Math.PI/6, state.birdVelocity * 0.12));
 
-        // BOUNDS
         if (state.birdY + 20 >= groundY) {
-            audio.playHit();
-            onGameOver(state.score, state.sessionCoins, state.sessionDiamonds, false, "Hit Ground");
+            if (isBossMode) { state.birdY = groundY - 21; state.birdVelocity = -4; takeDamage(1); }
+            else triggerGameOver(false, "Mechanical Failure");
         }
         if (state.birdY < 0) { state.birdY = 0; state.birdVelocity = 0; }
 
-        // WIN CONDITIONS
-        if (!isBossMode) {
-             if (level.type === 'coin_hunt') {
-                if (state.sessionCoins >= level.targetValue) {
-                    audio.playWin();
-                    onGameOver(state.score, state.sessionCoins, state.sessionDiamonds, true, "Coins Collected!");
-                }
-                if (level.rules.timeLimit && state.timeElapsed >= level.rules.timeLimit) {
-                    onGameOver(state.score, state.sessionCoins, state.sessionDiamonds, false, "Time's Up!");
-                }
-             } else if (level.type === 'time_attack') {
-                 if (state.timeElapsed >= level.targetValue) {
-                     audio.playWin();
-                     onGameOver(state.score, state.sessionCoins, state.sessionDiamonds, true, "Time Survived!");
-                 }
-             } else if (state.score >= level.targetValue) {
-                audio.playWin();
-                onGameOver(state.score, state.sessionCoins, state.sessionDiamonds, true, "Level Complete!");
-             }
-        } else {
-             if (state.timeElapsed >= level.targetValue) {
-                 audio.playWin();
-                 onGameOver(state.score, state.sessionCoins, state.sessionDiamonds, true, "Boss Defeated!");
-             }
-        }
+        if (isBossMode && state.bossHealth <= 0) triggerGameOver(true, "Core Shutdown!");
+        else if (!isBossMode && state.score >= level.targetValue) triggerGameOver(true, "Quota Met!");
 
-        const speedAcceleration = Math.min(6, state.frames * 0.001); 
-        const pipeSpeed = map.baseSpeed + bird.speedBonus + speedAcceleration;
-
-        // SPAWNING
-        const dynamicSpawnRate = Math.max(60, DEFAULT_CONFIG.spawnRate - (level.id * 0.5) - (speedAcceleration * 5)); 
-        
-        if (!isBossMode && state.frames % Math.floor(dynamicSpawnRate) === 0) {
-          const minPipe = 80;
-          const maxPipe = height - 80 - effectiveGapSize - 80;
-          let topHeight = Math.floor(Math.random() * (maxPipe - minPipe + 1)) + minPipe;
-          topHeight = Math.floor(topHeight / blockSize) * blockSize;
-          
+        const pipeSpeed = map.baseSpeed + bird.speedBonus;
+        if (!isBossMode && state.frames % Math.floor(DEFAULT_CONFIG.spawnRate) === 0) {
+          let topHeight = 100 + Math.random() * (height - 300 - effectiveGapSize);
           state.pipes.push({ x: width, topHeight, passed: false });
-          
-          const isDiamond = Math.random() < 0.1;
-
-          state.coins.push({ 
-              x: width + 20, 
-              y: topHeight + (effectiveGapSize / 2), 
-              collected: false, 
-              rotation: 0,
-              type: isDiamond ? 'diamond' : 'coin'
-          });
+          state.coins.push({ x: width + 20, y: topHeight + (effectiveGapSize / 2), collected: false, rotation: 0, type: Math.random() < 0.1 ? 'diamond' : 'coin' });
         }
-        
-        // Update Clouds
-        state.clouds.forEach(c => {
-            c.x -= c.speed;
-            if (c.x + c.w + 100 < 0) { 
-                c.x = width;
-                c.y = 50 + Math.random() * (height * 0.3);
-            }
-        });
-
-        // BOSS LOGIC
-        if (isBossMode && level.rules.boss) {
-            if (state.frames % level.rules.boss.shootInterval === 0) {
-                state.projectiles.push({
-                    x: width - 100,
-                    y: state.bossY,
-                    vx: -level.rules.boss.projectileSpeed,
-                    vy: (state.birdY - state.bossY) * 0.015,
-                    size: level.type === 'final_boss' ? 50 : 30
-                });
-            }
-            state.bossY += 3 * state.bossDir;
-            if (state.bossY < 100 || state.bossY > height - 200) state.bossDir *= -1;
-            state.bossHealth = Math.max(0, 100 - ((state.timeElapsed / level.targetValue) * 100));
-        }
-
-        // UPDATES & COLLISIONS
-        state.groundOffset = (state.groundOffset - pipeSpeed) % blockSize;
 
         for (let i = state.pipes.length - 1; i >= 0; i--) {
-          const p = state.pipes[i];
-          p.x -= pipeSpeed;
-          const pipeWidth = blockSize * 1.5;
-          const bSize = 30; 
-          const bLeft = 100 - (bSize/2);
-          const bRight = 100 + (bSize/2);
-          const bTop = state.birdY - (bSize/2);
-          const bBottom = state.birdY + (bSize/2);
-
-          if (bRight > p.x && bLeft < p.x + pipeWidth) {
-              if (bTop < p.topHeight || bBottom > p.topHeight + effectiveGapSize) {
-                  audio.playHit();
-                  onGameOver(state.score, state.sessionCoins, state.sessionDiamonds, false, "Hit Wall");
+          const p = state.pipes[i]; p.x -= pipeSpeed;
+          const bRect = { l: 80, r: 120, t: state.birdY - 15, b: state.birdY + 15 };
+          if (bRect.r > p.x && bRect.l < p.x + 60) {
+              if (bRect.t < p.topHeight || bRect.b > p.topHeight + effectiveGapSize) {
+                  if (isBossMode) { p.x = -200; takeDamage(1); } else triggerGameOver(false, "Impact Detected");
               }
           }
-
-          if (!p.passed && p.x + pipeWidth < bLeft) {
-            p.passed = true;
-            state.score += 1;
-            onScoreUpdate(state.score);
-          }
+          if (!p.passed && p.x + 60 < 80) { p.passed = true; state.score++; onScoreUpdate(state.score); }
           if (p.x < -100) state.pipes.splice(i, 1);
         }
 
-        for (let i = state.projectiles.length - 1; i >= 0; i--) {
-            const p = state.projectiles[i];
-            p.x += p.vx;
-            p.y += p.vy;
-            const dx = 100 - p.x;
-            const dy = state.birdY - p.y;
-            if (Math.sqrt(dx*dx + dy*dy) < (34 + p.size)/2) {
-                audio.playHit();
-                onGameOver(state.score, state.sessionCoins, state.sessionDiamonds, false, "Incinerated");
+        state.particles = state.particles.filter(p => { p.x += p.vx; p.y += p.vy; p.life--; return p.life > 0; });
+        state.coins = state.coins.filter(c => {
+            c.x -= pipeSpeed;
+            c.rotation += 0.15;
+            if (Math.sqrt((100-c.x)**2 + (state.birdY-c.y)**2) < 30) {
+                if (c.type === 'diamond') state.sessionDiamonds++; else state.sessionCoins += bird.coinMultiplier;
+                audio.playCoin(); onCoinUpdate(state.sessionCoins); return false;
             }
-            if (p.x < -50) state.projectiles.splice(i, 1);
-        }
-
-        for (let i = state.coins.length - 1; i >= 0; i--) {
-          const c = state.coins[i];
-          c.x -= pipeSpeed;
-          c.rotation += 0.1;
-          const dx = 100 - c.x;
-          const dy = state.birdY - c.y;
-          if (!c.collected && Math.sqrt(dx*dx + dy*dy) < 30) { 
-            c.collected = true;
-            if (c.type === 'diamond') {
-                state.sessionDiamonds += 1;
-                audio.playDiamond();
-            } else {
-                state.sessionCoins += 1 * bird.coinMultiplier;
-                audio.playCoin();
-                onCoinUpdate(state.sessionCoins);
-            }
-          }
-        }
-        state.coins = state.coins.filter(c => !c.collected && c.x > -50);
+            return c.x > -50;
+        });
       }
 
-      // --- DRAWING ---
       ctx.clearRect(0, 0, width, height);
+      if (state.damageFlash > 0) { ctx.fillStyle = `rgba(255,0,0,${state.damageFlash/30})`; ctx.fillRect(0,0,width,height); }
       
-      // Use map's background color if possible (this is a fallback as styling is mostly CSS)
-      // We rely on App.tsx to set the wrapper class, but we can fill basic BG here to prevent trails
-      // ctx.fillStyle = '#87CEEB'; // fallback
-      // ctx.fillRect(0,0,width,height);
-
-      drawSky(ctx, width, height);
-
       ctx.save();
-      if (level.type === 'storm' && Math.random() < 0.1) {
-          ctx.translate((Math.random()-0.5)*10, (Math.random()-0.5)*10);
-      }
+      if (state.shakeX > 0) { ctx.translate((Math.random()-0.5)*state.shakeX, (Math.random()-0.5)*state.shakeX); state.shakeX *= 0.9; }
 
-      const pipeWidth = blockSize * 1.5;
+      // Background Gears (Clouds replacement)
+      state.clouds.forEach(c => {
+          drawGear(ctx, c.x, c.y, c.w/2, c.rotation, 'rgba(100, 100, 100, 0.2)');
+          if (status === GameStatus.PLAYING) {
+              c.x -= c.speed;
+              c.rotation += c.rotSpeed;
+          }
+          if (c.x + c.w < 0) c.x = width;
+      });
+
+      // Pipes
       state.pipes.forEach(p => {
-        let y = p.topHeight - blockSize;
-        while (y > -blockSize) { drawBlock(ctx, p.x, y, blockSize, map.pipeTheme); y -= blockSize; }
-        drawBlock(ctx, p.x - 2, p.topHeight - 20, pipeWidth + 4, map.pipeTheme); 
-
-        let bottomY = p.topHeight + effectiveGapSize;
-        y = bottomY;
-        while (y < height) { drawBlock(ctx, p.x, y, blockSize, map.pipeTheme); y += blockSize; }
-        drawBlock(ctx, p.x - 2, bottomY, pipeWidth + 4, map.pipeTheme);
+          drawSteampunkPipe(ctx, p.x, 0, 60, p.topHeight, true);
+          drawSteampunkPipe(ctx, p.x, p.topHeight + effectiveGapSize, 60, height - (p.topHeight + effectiveGapSize), false);
       });
 
-      const tilesX = Math.ceil(width / blockSize) + 1;
-      for (let i = -1; i < tilesX; i++) {
-          const x = (i * blockSize) + state.groundOffset;
-          drawBlock(ctx, x, groundY, blockSize, map.blockTheme);
-          drawBlock(ctx, x, groundY + blockSize, blockSize, map.blockTheme);
+      // Ground (Riveted Plates)
+      const groundBlockSize = 80;
+      state.groundOffset = (state.groundOffset - (status === GameStatus.PLAYING ? (map.baseSpeed + bird.speedBonus) : 0)) % groundBlockSize;
+      for (let gx = state.groundOffset; gx < width + groundBlockSize; gx += groundBlockSize) {
+          ctx.fillStyle = '#451a03'; ctx.fillRect(gx, groundY, groundBlockSize, 80); 
+          ctx.fillStyle = '#78350f'; ctx.fillRect(gx, groundY, groundBlockSize, 10); // Edge plate
+          ctx.fillStyle = 'rgba(0,0,0,0.3)';
+          ctx.fillRect(gx + groundBlockSize - 4, groundY, 4, 80); // Seam
+          
+          // Rivets on ground
+          ctx.fillStyle = '#92400e';
+          ctx.fillRect(gx + 10, groundY + 20, 4, 4);
+          ctx.fillRect(gx + 10, groundY + 50, 4, 4);
       }
 
+      // Coins (Spinning Cogs)
       state.coins.forEach(c => {
-          drawPixelCoin(ctx, c.x, c.y, map.coinTheme, c.rotation, c.type);
+          const color = c.type === 'diamond' ? '#3b82f6' : '#f59e0b';
+          drawGear(ctx, c.x, c.y, 14, c.rotation, color);
+          ctx.strokeStyle = '#000000'; ctx.lineWidth = 1.5;
+          ctx.stroke();
       });
 
-      state.projectiles.forEach(p => {
-          ctx.fillStyle = level.rules.boss?.spriteColor || 'red';
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, p.size / 2, 0, Math.PI * 2);
-          ctx.fill();
+      // Particles
+      state.particles.forEach(p => {
+          ctx.fillStyle = p.color; ctx.globalAlpha = p.life / p.maxLife;
+          ctx.fillRect(p.x, p.y, p.size, p.size);
       });
+      ctx.globalAlpha = 1;
 
-      if (isBossMode && level.rules.boss) {
-          drawBoss(ctx, width - 150, state.bossY, level.rules.boss.spriteColor);
-          const barW = width * 0.6;
-          const barX = (width - barW) / 2;
-          ctx.fillStyle = 'black'; ctx.fillRect(barX-2, 60-2, barW+4, 24);
-          ctx.fillStyle = 'red'; ctx.fillRect(barX, 60, barW * (state.bossHealth/100), 20);
-          ctx.fillStyle = 'white'; ctx.font = '20px VT323'; ctx.fillText(level.rules.boss.name, barX, 55);
+      // Bird
+      ctx.save();
+      ctx.translate(100, state.birdY);
+      ctx.rotate(state.birdRotation);
+      if (state.invincibilityFrames % 10 < 5) {
+          drawBlockyBird(ctx, bird, state.birdVelocity);
       }
-
-      drawAdvancedVoxelBird(ctx, 100, state.birdY, state.birdVelocity, bird, state.frames);
-
-      if (level.type === 'dark' || level.type === 'storm') {
-           const r = level.rules.visibilityRadius || 150;
-           ctx.globalCompositeOperation = 'destination-in';
-           const grad = ctx.createRadialGradient(100, state.birdY, 50, 100, state.birdY, r);
-           grad.addColorStop(0, 'rgba(0,0,0,1)');
-           grad.addColorStop(1, 'rgba(0,0,0,0)');
-           ctx.fillStyle = grad;
-           ctx.fillRect(0,0,width,height);
-           ctx.globalCompositeOperation = 'source-over';
-      }
-
+      ctx.restore();
       ctx.restore();
 
-      if (status === GameStatus.PLAYING) {
-        requestRef.current = requestAnimationFrame(render);
-      } else if (status === GameStatus.PAUSED) {
-        ctx.fillStyle = 'rgba(0,0,0,0.5)';
-        ctx.fillRect(0,0,width,height);
-      }
+      if (status === GameStatus.PLAYING && !state.isGameOver) requestRef.current = requestAnimationFrame(render);
     };
 
     requestRef.current = requestAnimationFrame(render);
     return () => cancelAnimationFrame(requestRef.current);
-  }, [bird, map, level, status, onGameOver, onScoreUpdate, onCoinUpdate]);
+  }, [bird, map, level, status, triggerGameOver, onScoreUpdate, onCoinUpdate, takeDamage, isBossMode]);
 
   return (
     <>
-        <canvas
-        ref={canvasRef}
-        className="absolute top-0 left-0 w-full h-full block"
-        style={{ touchAction: 'none' }}
+        <canvas 
+            ref={canvasRef} 
+            className="absolute inset-0 block cursor-pointer" 
+            style={{ touchAction: 'none' }} 
+            onPointerDown={(e) => { e.preventDefault(); jump(); }}
         />
-        {/* Pause button moved to App.tsx to prevent conflicts */}
-        {showBossWarning && (
-            <div className="absolute inset-0 flex items-center justify-center bg-black/50 z-30 animate-pulse pointer-events-none">
-                <div className="text-center">
-                    <h1 className="text-8xl text-red-600 font-minecraft drop-shadow-[4px_4px_0_#000]">BOSS WARNING</h1>
-                    <p className="text-4xl text-white font-minecraft">LEVEL {level.id}</p>
-                </div>
+        {isBossMode && (
+            <div className="absolute bottom-safe left-safe p-4 flex flex-wrap gap-2 z-20">
+                {effectiveSquadIds.map(id => {
+                    const bDef = BIRDS.find(x => x.id === id);
+                    const hp = localSquadHP[id] !== undefined ? localSquadHP[id] : (bDef?.maxHP || 1);
+                    const isActive = bird.id === id;
+                    return (
+                        <div key={id} className={`p-2 border-2 flex flex-col items-center min-w-[60px] relative ${isActive ? 'bg-amber-700 border-white scale-110 shadow-lg' : 'bg-gray-800 border-gray-600 opacity-80'} ${hp <= 0 ? 'grayscale opacity-50' : ''}`}>
+                            <span className="text-2xl">{bDef?.emoji}</span>
+                            <div className="flex gap-0.5 mt-1">{[...Array(bDef?.maxHP || 0)].map((_, i) => <Heart key={i} size={8} className={i < hp ? "fill-red-500 text-red-600" : "text-gray-400 opacity-20"} />)}</div>
+                            {hp <= 0 && <div className="absolute inset-0 bg-red-900/40 flex items-center justify-center font-bold text-white text-[10px] uppercase">OFFLINE</div>}
+                        </div>
+                    );
+                })}
+            </div>
+        )}
+        {isBossMode && (
+            <div className="absolute top-24 left-1/2 -translate-x-1/2 w-72 h-6 bg-gray-900 border-2 border-white z-20 shadow-xl overflow-hidden">
+                <div className="h-full bg-blue-600 transition-all duration-300" style={{ width: `${(gameStateRef.current.bossHealth / (level.rules.boss?.maxHealth || 100)) * 100}%` }} />
+                <span className="absolute top-0 left-2 text-white text-[10px] font-minecraft uppercase leading-tight drop-shadow-md">{level.rules.boss?.name} [CRITICAL]</span>
             </div>
         )}
     </>

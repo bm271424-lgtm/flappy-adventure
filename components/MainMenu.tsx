@@ -1,3 +1,4 @@
+
 import React from 'react';
 import { Bird, GameMap, UserProgress } from '../types';
 import { Play, Map as MapIcon, Volume2, VolumeX } from 'lucide-react';
@@ -22,17 +23,17 @@ export const MainMenu: React.FC<MainMenuProps> = ({ progress, currentBird, onOpe
             onToggleMute();
             if (muted) audio.playClick(); // Play sound if we just unmuted
         }}
-        className="absolute top-4 right-4 bg-[#7c7c7c] border-2 border-[#b8b8b8] border-b-[#373737] border-r-[#373737] p-3 text-white hover:bg-[#8b8b8b] active:border-t-[#373737]"
+        className="absolute top-safe right-safe m-4 bg-[#7c7c7c] border-2 border-[#b8b8b8] border-b-[#373737] border-r-[#373737] p-3 text-white hover:bg-[#8b8b8b] active:border-t-[#373737]"
       >
         {muted ? <VolumeX size={24} /> : <Volume2 size={24} />}
       </button>
 
       {/* Title Section */}
-      <div className="text-center mb-12 relative">
-        <h1 className="text-6xl md:text-8xl text-gray-200 drop-shadow-[4px_4px_0_#000] tracking-widest">
+      <div className="text-center mb-12 relative w-full px-4">
+        <h1 className="text-5xl sm:text-6xl md:text-8xl text-gray-200 drop-shadow-[4px_4px_0_#000] tracking-widest leading-none">
           FLAPPY<br/>ADVENTURE
         </h1>
-        <div className="absolute -bottom-6 -right-4 text-cyan-400 text-xl md:text-2xl animate-bounce drop-shadow-[2px_2px_0_#0e7490] rotate-[-10deg]">
+        <div className="absolute -bottom-6 right-1/4 sm:right-1/3 text-cyan-400 text-lg md:text-2xl animate-bounce drop-shadow-[2px_2px_0_#0e7490] rotate-[-10deg]">
           Minecraft Edition
         </div>
       </div>
@@ -91,7 +92,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({ progress, currentBird, onOpe
          </div>
       </div>
       
-      <div className="absolute bottom-4 text-white/40 text-sm">
+      <div className="absolute bottom-safe text-white/40 text-sm mb-4">
         Minecraft is a trademark of Mojang. This is a fan game.
       </div>
     </div>

@@ -2,19 +2,25 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>Flappy Adventure</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=VT323&display=swap" rel="stylesheet">
     <style>
+      :root {
+        --sat: env(safe-area-inset-top);
+        --sab: env(safe-area-inset-bottom);
+        --sal: env(safe-area-inset-left);
+        --sar: env(safe-area-inset-right);
+      }
       body {
         margin: 0;
         overflow: hidden;
         font-family: 'VT323', monospace;
         background-color: #1a1a1a;
-        touch-action: none; /* Prevent pull-to-refresh on mobile */
+        /* Removed global touch-action: none to restore scrolling in menus */
       }
       /* Custom scrollbar for shop */
       .custom-scrollbar::-webkit-scrollbar {
@@ -30,6 +36,17 @@
       .custom-scrollbar::-webkit-scrollbar-thumb:hover {
         background: #8b8b8b;
       }
+      
+      /* Safe Area Utilities */
+      .pt-safe { padding-top: var(--sat); }
+      .pb-safe { padding-bottom: var(--sab); }
+      .pl-safe { padding-left: var(--sal); }
+      .pr-safe { padding-right: var(--sar); }
+      
+      .top-safe { top: max(1rem, var(--sat)); }
+      .bottom-safe { bottom: max(2rem, var(--sab)); }
+      .left-safe { left: max(1rem, var(--sal)); }
+      .right-safe { right: max(1rem, var(--sar)); }
     </style>
   <script type="importmap">
 {

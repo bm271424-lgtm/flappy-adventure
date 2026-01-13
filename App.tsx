@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { ViewState, GameStatus, Level } from './types';
+import React, { useState, useEffect, useCallback } from 'react';
+import { ViewState, GameStatus, Level, Bird, GameMap } from './types';
 import { loadProgress, saveProgress } from './services/storageService';
 import { audio } from './services/audioService';
 import { BIRDS, MAPS } from './constants';
@@ -10,6 +10,7 @@ import { Shop } from './components/Shop';
 import { GameCanvas } from './components/GameCanvas';
 import { GameOver } from './components/GameOver';
 import { PauseMenu } from './components/PauseMenu';
+import { SquadSelector } from './components/SquadSelector';
 import { Menu } from 'lucide-react';
 
 export default function App() {
@@ -23,6 +24,7 @@ export default function App() {
   const [sessionCoins, setSessionCoins] = useState(0);
   const [activeLevel, setActiveLevel] = useState<Level | null>(null);
   const [restartKey, setRestartKey] = useState(0);
+  const [battleSquad, setBattleSquad] = useState<string[]>([]);
   
   // Snapshot for Game Over screen
   const [lastRunStats, setLastRunStats] = useState({ score: 0, coins: 0, diamonds: 0, isWin: false, reason: '' });
@@ -43,9 +45,38 @@ export default function App() {
       ? (MAPS.find(m => m.id === activeLevel.mapId) || MAPS[0]) 
       : (MAPS.find(m => m.id === progress.selectedMapId) || MAPS[0]);
 
+  // Handle switching bird in the active session
+  const switchBird = useCallback((nextId: string) => {
+      setProgress(prev => ({
+          ...prev,
+          selectedBirdId: nextId
+      }));
+      audio.playClick();
+  }, []);
+
   const handleStartLevel = (levelId: number) => {
       const level = generateLevel(levelId);
       setActiveLevel(level);
+      
+      // Level 10, 20, 30... are boss levels requiring squad selection
+      const isBossLevel = level.type === 'boss' || level.type === 'final_boss';
+      
+      if (isBossLevel) {
+          setView('SQUAD_SELECT');
+      } else {
+          startGameplay(level);
+      }
+  };
+
+  const startGameplay = (level: Level, customSquad?: string[]) => {
+      const squad = customSquad && customSquad.length > 0 ? customSquad : [progress.selectedBirdId];
+      setBattleSquad(squad);
+      
+      // Ensure the first bird in squad is selected
+      if (squad[0] !== progress.selectedBirdId) {
+          setProgress(prev => ({ ...prev, selectedBirdId: squad[0] }));
+      }
+
       setGameStatus(GameStatus.PLAYING);
       setView('GAME');
       setCurrentScore(0);
@@ -54,16 +85,12 @@ export default function App() {
   };
 
   const handleGameOver = (finalScore: number, finalCoins: number, finalDiamonds: number, isWin: boolean, reason: string = '') => {
-    // 1. Calculate Rewards
     let totalCoins = progress.coins + finalCoins;
-    let earnedDiamonds = progress.diamonds + finalDiamonds; // Add collected diamonds from session
-
-    let rewardDiamonds = 0; // Bonus from level completion
+    let earnedDiamonds = progress.diamonds + finalDiamonds; 
+    let rewardDiamonds = 0; 
 
     if (isWin && activeLevel) {
         totalCoins += activeLevel.reward;
-        
-        // Bonus Diamond Rewards for winning
         if (activeLevel.diamondReward > 0) {
             rewardDiamonds = activeLevel.diamondReward;
             earnedDiamonds += rewardDiamonds;
@@ -71,28 +98,18 @@ export default function App() {
         }
     }
 
-    // 2. Update Progress
     const currentHigh = progress.highScores[activeMap.id] || 0;
     const newHigh = Math.max(currentHigh, finalScore);
-    
-    // Unlock Next Level logic
     let newMax = progress.maxLevelReached;
     const newlyUnlockedMaps = [...progress.unlockedMaps];
 
     if (isWin && activeLevel) {
-        // Unlock next level ID
-        if (activeLevel.id === progress.maxLevelReached) {
-            newMax = activeLevel.id + 1;
-        }
-
-        // AUTO-UNLOCK NEXT WORLD on Boss Defeat (Every 10 levels)
+        if (activeLevel.id === progress.maxLevelReached) newMax = activeLevel.id + 1;
         if (activeLevel.id % 10 === 0) {
-            const nextMapIndex = Math.floor(activeLevel.id / 10);
+            const nextMapIndex = activeLevel.id / 10;
             if (nextMapIndex < MAPS.length) {
-                const nextMapId = MAPS[nextMapIndex].id;
-                if (!newlyUnlockedMaps.includes(nextMapId)) {
-                    newlyUnlockedMaps.push(nextMapId);
-                }
+                const nextMapId = `map_${nextMapIndex}`;
+                if (!newlyUnlockedMaps.includes(nextMapId)) newlyUnlockedMaps.push(nextMapId);
             }
         }
     }
@@ -106,8 +123,6 @@ export default function App() {
         unlockedMaps: newlyUnlockedMaps
     }));
 
-    // 3. Save stats for UI (show total gained in this run)
-    // We combine collected + reward for display
     setLastRunStats({ 
         score: finalScore, 
         coins: finalCoins + (isWin && activeLevel ? activeLevel.reward : 0), 
@@ -116,78 +131,42 @@ export default function App() {
         reason 
     });
 
-    // 4. Stop Game
     setGameStatus(GameStatus.GAME_OVER);
   };
 
-  const handlePause = () => {
-      if (gameStatus === GameStatus.PLAYING) {
-          setGameStatus(GameStatus.PAUSED);
-      }
-  };
-
-  const handleResume = () => {
-      if (gameStatus === GameStatus.PAUSED) {
-          setGameStatus(GameStatus.PLAYING);
-      }
-  };
-
+  const handlePause = () => { if (gameStatus === GameStatus.PLAYING) setGameStatus(GameStatus.PAUSED); };
+  const handleResume = () => { if (gameStatus === GameStatus.PAUSED) setGameStatus(GameStatus.PLAYING); };
   const handleRestart = () => {
-    setCurrentScore(0);
-    setSessionCoins(0);
-    setRestartKey(prev => prev + 1);
-    setGameStatus(GameStatus.PLAYING);
+    setCurrentScore(0); setSessionCoins(0); setRestartKey(prev => prev + 1); setGameStatus(GameStatus.PLAYING);
   };
+  const handleNextLevel = () => { if (activeLevel) handleStartLevel(activeLevel.id + 1); };
+  const handleHome = () => { setGameStatus(GameStatus.IDLE); setView('MENU'); setActiveLevel(null); };
+  const handleToggleMute = () => { const isMuted = audio.toggleMute(); setMuted(isMuted); };
 
-  const handleNextLevel = () => {
-      if (activeLevel) {
-          handleStartLevel(activeLevel.id + 1);
-      }
-  };
-
-  const handleHome = () => {
-    setGameStatus(GameStatus.IDLE);
-    setView('MENU');
-    setActiveLevel(null);
-  };
-
-  const handleToggleMute = () => {
-      const isMuted = audio.toggleMute();
-      setMuted(isMuted);
-  };
-
-  const handleUnlock = (item: any, type: 'bird' | 'map') => {
-      const costType = type === 'bird' && item.unlockType === 'diamonds' ? 'diamonds' : 'coins';
+  const handleUnlock = (item: Bird | GameMap, type: 'bird' | 'map') => {
+      if (type === 'map' || !('cost' in item)) return;
+      const bird = item as Bird;
+      const costType = bird.unlockType === 'diamonds' ? 'diamonds' : 'coins';
       
       if (costType === 'diamonds') {
-          if (progress.diamonds >= item.cost) {
+          if (progress.diamonds >= bird.cost) {
               setProgress(prev => ({
                   ...prev,
-                  diamonds: prev.diamonds - item.cost,
-                  unlockedBirds: [...prev.unlockedBirds, item.id],
-                  selectedBirdId: item.id
+                  diamonds: prev.diamonds - bird.cost,
+                  unlockedBirds: [...prev.unlockedBirds, bird.id],
+                  selectedBirdId: bird.id,
+                  squad: prev.squad.includes(bird.id) ? prev.squad : (prev.squad.length < 5 ? [...prev.squad, bird.id] : prev.squad)
               }));
           }
       } else {
-          if (progress.coins >= item.cost) {
-             setProgress(prev => {
-                const newCoins = prev.coins - item.cost;
-                if (type === 'bird') {
-                    return {
-                        ...prev,
-                        coins: newCoins,
-                        unlockedBirds: [...prev.unlockedBirds, item.id],
-                        selectedBirdId: item.id
-                    };
-                } else {
-                    return {
-                        ...prev,
-                        coins: newCoins,
-                        unlockedMaps: [...prev.unlockedMaps, item.id],
-                        selectedMapId: item.id
-                    };
-                }
-             });
+          if (progress.coins >= bird.cost) {
+             setProgress(prev => ({
+                ...prev,
+                coins: prev.coins - bird.cost,
+                unlockedBirds: [...prev.unlockedBirds, bird.id],
+                selectedBirdId: bird.id,
+                squad: prev.squad.includes(bird.id) ? prev.squad : (prev.squad.length < 5 ? [...prev.squad, bird.id] : prev.squad)
+             }));
           }
       }
   };
@@ -202,7 +181,6 @@ export default function App() {
 
   return (
     <div className={`relative w-full h-screen overflow-hidden ${activeMap.background}`}>
-      
       {view === 'GAME' && activeLevel && (
         <GameCanvas 
             key={`${activeLevel.id}-${restartKey}`}
@@ -214,83 +192,33 @@ export default function App() {
             onScoreUpdate={setCurrentScore}
             onCoinUpdate={setSessionCoins}
             onPause={handlePause}
+            squadIds={battleSquad}
+            onBirdSwitch={switchBird}
         />
       )}
-
-      {/* HUD */}
+      {view === 'SQUAD_SELECT' && activeLevel && (
+          <SquadSelector 
+            unlockedBirds={BIRDS.filter(b => progress.unlockedBirds.includes(b.id))}
+            onConfirm={(squad) => startGameplay(activeLevel, squad)}
+            onCancel={() => setView('LEVEL_SELECT')}
+          />
+      )}
       {view === 'GAME' && gameStatus !== GameStatus.GAME_OVER && activeLevel && (
         <>
-            <div className="absolute top-4 w-full flex flex-col items-center pointer-events-none z-10">
+            <div className="absolute top-safe w-full flex flex-col items-center pointer-events-none z-10">
                 <span className="text-5xl text-white drop-shadow-[2px_2px_0_#000] font-minecraft">{currentScore}</span>
                 <span className="text-gray-200 text-lg drop-shadow shadow-black bg-black/30 px-2 rounded">
                     {activeLevel.type === 'coin_hunt' ? `Coins: ${sessionCoins}/${activeLevel.targetValue}` : `Goal: ${activeLevel.targetValue}`}
                 </span>
             </div>
-            
-            <button 
-                onClick={handlePause}
-                className="absolute top-4 right-4 z-20 bg-[#7c7c7c] border-2 border-[#b8b8b8] border-b-[#373737] border-r-[#373737] p-2 hover:bg-[#8b8b8b] text-white"
-            >
-                <Menu size={24} />
-            </button>
+            <button onClick={handlePause} className="absolute top-safe right-safe z-20 bg-[#7c7c7c] border-2 border-[#b8b8b8] border-b-[#373737] border-r-[#373737] p-2 hover:bg-[#8b8b8b] text-white rounded"><Menu size={24} /></button>
         </>
       )}
-
-      {/* Pause Menu */}
-      {gameStatus === GameStatus.PAUSED && (
-          <PauseMenu 
-            onResume={handleResume}
-            onRestart={handleRestart}
-            onQuit={handleHome}
-            muted={muted}
-            onToggleMute={handleToggleMute}
-          />
-      )}
-
-      {/* Game Result Screen */}
-      {gameStatus === GameStatus.GAME_OVER && activeLevel && (
-        <GameOver 
-            isWin={lastRunStats.isWin}
-            score={lastRunStats.score}
-            coinsEarned={lastRunStats.coins}
-            diamondsEarned={lastRunStats.diamonds}
-            mapName={activeMap.name}
-            onRestart={handleRestart}
-            onHome={handleHome}
-            onNextLevel={handleNextLevel}
-            hasNextLevel={true} 
-        />
-      )}
-
-      {/* Menus */}
-      {view === 'MENU' && (
-        <MainMenu 
-          progress={progress}
-          currentBird={activeBird}
-          onOpenLevelSelect={() => setView('LEVEL_SELECT')}
-          onOpenShop={(type) => setView(type === 'chars' ? 'SHOP_CHARS' : 'SHOP_MAPS')}
-          muted={muted}
-          onToggleMute={handleToggleMute}
-        />
-      )}
-
-      {view === 'LEVEL_SELECT' && (
-          <LevelSelect 
-             progress={progress}
-             onSelectLevel={handleStartLevel}
-             onClose={() => setView('MENU')}
-          />
-      )}
-
-      {(view === 'SHOP_CHARS' || view === 'SHOP_MAPS') && (
-        <Shop 
-          type={view === 'SHOP_CHARS' ? 'chars' : 'maps'}
-          progress={progress}
-          onClose={() => setView('MENU')}
-          onSelect={(id, type) => handleSelect(id, type)}
-          onUnlock={(item, type) => handleUnlock(item, type)}
-        />
-      )}
+      {gameStatus === GameStatus.PAUSED && <PauseMenu onResume={handleResume} onRestart={handleRestart} onQuit={handleHome} muted={muted} onToggleMute={handleToggleMute} />}
+      {gameStatus === GameStatus.GAME_OVER && activeLevel && <GameOver isWin={lastRunStats.isWin} score={lastRunStats.score} coinsEarned={lastRunStats.coins} diamondsEarned={lastRunStats.diamonds} mapName={activeMap.name} onRestart={handleRestart} onHome={handleHome} onNextLevel={handleNextLevel} hasNextLevel={true} />}
+      {view === 'MENU' && <MainMenu progress={progress} currentBird={activeBird} onOpenLevelSelect={() => setView('LEVEL_SELECT')} onOpenShop={(type) => setView(type === 'chars' ? 'SHOP_CHARS' : 'SHOP_MAPS')} muted={muted} onToggleMute={handleToggleMute} />}
+      {view === 'LEVEL_SELECT' && <LevelSelect progress={progress} onSelectLevel={handleStartLevel} onClose={() => setView('MENU')} />}
+      {(view === 'SHOP_CHARS' || view === 'SHOP_MAPS') && <Shop type={view === 'SHOP_CHARS' ? 'chars' : 'maps'} progress={progress} onClose={() => setView('MENU')} onSelect={(id, type) => handleSelect(id, type)} onUnlock={(item, type) => handleUnlock(item, type)} />}
     </div>
   );
 }

@@ -6,12 +6,19 @@ export enum GameStatus {
   GAME_OVER = 'GAME_OVER'
 }
 
-export type BirdCategory = 'basic' | 'elemental' | 'material' | 'monster' | 'special' | 'legendary';
+export type AbilityType = 'damage' | 'shield' | 'freeze' | 'slow' | 'clear' | 'heal';
+
+export interface BirdAbility {
+    name: string;
+    description: string;
+    type: AbilityType;
+    value: number; // Damage amount, Duration in frames, or Multiplier
+    cooldown: number; // In frames (60 = 1 sec)
+}
 
 export interface Bird {
   id: string;
   name: string;
-  category: BirdCategory;
   color: string;
   textureColor?: string;
   eyeColor?: string;
@@ -23,6 +30,8 @@ export interface Bird {
   speedBonus: number; // 0 is normal
   coinMultiplier: number;
   isLegendary?: boolean;
+  ability?: BirdAbility;
+  maxHP: number; // Added for squad health
 }
 
 export interface BlockTheme {
@@ -54,12 +63,13 @@ export interface UserProgress {
   selectedBirdId: string;
   selectedMapId: string;
   maxLevelReached: number;
+  squad: string[]; // List of up to 5 bird IDs for rapid switching
 }
 
 export interface LevelRules {
     gravityMultiplier?: number;
-    gapSizeMultiplier?: number; // Replaces windStrength for precision levels
-    visibilityRadius?: number; // for dark levels
+    gapSizeMultiplier?: number;
+    visibilityRadius?: number; 
     boss?: {
         name: string;
         maxHealth: number;
@@ -67,7 +77,7 @@ export interface LevelRules {
         shootInterval: number;
         spriteColor: string;
     };
-    timeLimit?: number; // For coin hunt or time attack
+    timeLimit?: number; 
 }
 
 export interface Level {
@@ -76,10 +86,10 @@ export interface Level {
     description: string;
     mapId: string;
     type: 'standard' | 'boss' | 'precision' | 'coin_hunt' | 'dark' | 'storm' | 'gravity' | 'final_boss' | 'time_attack';
-    targetValue: number; // Score for standard/precision, Coins for hunt, Seconds for time attack survival
-    reward: number; // Coins reward
+    targetValue: number; 
+    reward: number; 
     diamondReward: number;
     rules: LevelRules;
 }
 
-export type ViewState = 'MENU' | 'GAME' | 'SHOP_CHARS' | 'SHOP_MAPS' | 'LEVEL_SELECT';
+export type ViewState = 'MENU' | 'GAME' | 'SHOP_CHARS' | 'SHOP_MAPS' | 'LEVEL_SELECT' | 'SQUAD_SELECT';
